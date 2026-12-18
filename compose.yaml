@@ -1,0 +1,17 @@
+services:
+  asus-exporter:
+    build: .
+    restart: unless-stopped
+    environment:
+      ASUS_ROUTER_URL: ${ASUS_ROUTER_URL:?Add ASUS_ROUTER_URL to .env}
+      ASUS_USERNAME: ${ASUS_USERNAME:?Add ASUS_USERNAME to .env}
+      ASUS_PASSWORD: ${ASUS_PASSWORD:?Add ASUS_PASSWORD to .env}
+      ASUS_TIMEOUT: ${ASUS_TIMEOUT:-5}
+    command: ["--listen", "0.0.0.0"]
+    ports:
+      - "${EXPORTER_BIND_ADDRESS:?Add EXPORTER_BIND_ADDRESS to .env}:${EXPORTER_HOST_PORT:?Add EXPORTER_HOST_PORT to .env}:9988"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
