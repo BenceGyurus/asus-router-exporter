@@ -45,7 +45,7 @@ Az image a `latest` címkével is elérhető, ha a csomag már nyilvános. A Com
 
 ## Automatikus ellenőrzés és kiadás
 
-A GitHub Actions minden pushnál és pull requestnél futtatja a teszteket, átvizsgálja a forrást titkok után, felépíti az image-et, majd a Trivy segítségével ismert sérülékenységeket és titkokat keres benne. A vizsgálat hetente automatikusan megismétlődik. A pipeline bármilyen jelentett súlyosságú sérülékenységnél megáll; ez az ismert adatbázisokra épülő ellenőrzés nem bizonyítja, hogy az image minden hibától mentes, és egy később felfedezett CVE a korábban kiadott image-et is érintheti.
+A GitHub Actions a fő ágra érkező pushnál és pull requestnél futtatja a teszteket, átvizsgálja a forrást titkok után, felépíti az image-et, majd a Trivy segítségével ismert sérülékenységeket és titkokat keres benne. A vizsgálat hetente automatikusan megismétlődik. A pipeline bármilyen jelentett súlyosságú sérülékenységnél megáll; ez az ismert adatbázisokra épülő ellenőrzés nem bizonyítja, hogy az image minden hibától mentes, és egy később felfedezett CVE a korábban kiadott image-et is érintheti.
 
 A fő ágra kerülő, minden ellenőrzésen átment változat automatikusan új GHCR image-et és GitHub Release-t kap. Az első verzió után a `feat:` kezdetű commit kisebb verziót növel, a `!` jelölésű vagy `BREAKING CHANGE:` szöveget tartalmazó commit nagyobb verziót növel; a többi változtatás javítóverziót növel. A kiadás teljes verziócímkét és `latest` címkét kap. A pipeline kizárólag a GitHub által biztosított rövid életű tokent használja, külön registryjelszó nem szükséges.
 
