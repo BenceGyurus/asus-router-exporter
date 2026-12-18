@@ -33,6 +33,12 @@ docker compose down
 
 A Prometheus célcíme az exporter gazdagépének címe és a `EXPORTER_HOST_PORT` értéke; a metrikák útvonala `/metrics`. A gyűjtési időköz és az időkorlát beállításakor vedd figyelembe, hogy egy gyűjtés öt egymás utáni routerkérést indít. A CPU-kihasználtsághoz két sikeres mérés kell, ezért csak a második gyűjtéstől jelenik meg.
 
+## Grafana-dashboard
+
+Az importálható dashboard a [`dashboards/asus-router.json`](dashboards/asus-router.json) fájlban található. A Grafanában válaszd a **Dashboards → New → Import** menüpontot, töltsd fel a JSON-fájlt, majd válaszd ki azt a Prometheus-adatforrást, amelyik gyűjti az exporter metrikáit. Importálás után a `Job` és `Instance` választókkal jelölheted ki a kívánt exportert.
+
+A dashboard külön mutatja a Prometheus és az exporter közötti kapcsolatot, valamint a router adatgyűjtőinek állapotát. A CPU az első sikeres gyűjtés után még nem feltétlenül látható, az Ethernet-sebesség pedig csak ismert sebességű, aktív portnál jelenik meg. A Wi-Fi-rádiók számozása a firmware által jelentett sorrendet követi.
+
 ## Kész image használata
 
 A GitHub Container Registrybe publikált image neve a repository tulajdonosából és nevéből áll. Az `<OWNER>`, `<REPOSITORY>` és `<VERSION>` helyére a megfelelő értékek kerülnek:
