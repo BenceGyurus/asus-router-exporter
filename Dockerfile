@@ -1,4 +1,4 @@
-FROM python:3.13-alpine
+FROM python:3.15-alpine
 
 # The exporter uses only the standard library, so pip and its bundled wheels
 # are not needed at runtime. Update the image's OS packages before scanning.
