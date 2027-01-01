@@ -478,7 +478,7 @@
     {
       "id": 7,
       "title": "Collector status",
-      "description": "Individual collector status; missing metrics are not treated as zero.",
+      "description": "Status of supported collectors. Firmware without an Ethernet port API, such as the tested RT-AC53, omits that collector.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -1089,6 +1089,59 @@
       ]
     },
     {
+      "id": 17,
+      "title": "Mean Wi-Fi link speed",
+      "description": "Mean station link speed per radio. Firmware with a single Rate column reports an unspecified direction. These rates describe the wireless link and do not measure traffic.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "asus_router_wireless_mean_link_speed_bits_per_second{job=~\"$job\",instance=~\"$instance\"}",
+          "legendFormat": "Radio {{radio}} {{direction}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 16,
       "title": "Scrape duration",
       "description": "Time spent collecting router metrics during a scrape.",
@@ -1098,9 +1151,9 @@
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 31,
-        "w": 24,
+        "w": 12,
         "h": 7
       },
       "fieldConfig": {
@@ -1139,6 +1192,59 @@
           "refId": "A",
           "expr": "asus_router_scrape_duration_seconds{job=~\"$job\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Traffic by interface",
+      "description": "Received and transmitted bits per second from firmware byte counters. Bridge and radio traffic can overlap. A zero wired counter does not indicate link state.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "8 * rate(asus_router_network_bytes_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{interface}} {{direction}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
@@ -1209,6 +1315,6 @@
   "timezone": "browser",
   "title": "ASUS Router Exporter",
   "uid": "asus-router-exporter",
-  "version": 1,
+  "version": 2,
   "weekStart": ""
 }

@@ -26,6 +26,10 @@ class RouterError(Exception):
     pass
 
 
+class EndpointNotFound(RouterError):
+    pass
+
+
 class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
@@ -59,6 +63,39 @@ def parse_status(body):
     return result
 
 
+def parse_hardware_xml(body):
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as exc:
+        raise RouterError("Invalid hardware XML") from exc
+    cpu = {"cpu%d" % i: {item.tag: item.text for item in node}
+           for i, node in enumerate(root.findall("cpu_info/cpu"))}
+    if not cpu:
+        raise RouterError("Missing CPU counters")
+    return cpu, {item.tag: item.text for item in root.findall("mem_info/*")}
+
+
+def parse_clients(body):
+    try:
+        obj = json.loads(body)["get_clientlist"]
+    except json.JSONDecodeError:
+        # ASUSWRT 380 omits the braces around the client map.
+        match = re.fullmatch(r'\s*\{\s*"get_clientlist"\s*:\s*(".*)\}\s*', body, re.DOTALL)
+        if not match:
+            raise RouterError("Invalid client list")
+        obj = json.loads("{" + match[1] + "}")
+        if not isinstance(obj.get("maclist"), list):
+            raise RouterError("Missing client index")
+    if not isinstance(obj, dict):
+        raise RouterError("Invalid client list")
+    counts = {"online": 0, "offline": 0, "unknown": 0}
+    states = {"1": "online", "0": "offline", "true": "online", "false": "offline"}
+    for key, client in obj.items():
+        if key != "maclist" and isinstance(client, dict):
+            counts[states.get(str(client.get("isOnline")).lower(), "unknown")] += 1
+    return counts
+
+
 class WirelessLogParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -67,7 +104,8 @@ class WirelessLogParser(HTMLParser):
         self.parts = []
 
     def handle_starttag(self, tag, attrs):
-        if tag.lower() == "textarea" and dict(attrs).get("id") == "wl_log":
+        attrs = dict(attrs)
+        if tag == "textarea" and (attrs.get("id") == "wl_log" or ("id" not in attrs and "readonly" in attrs)):
             self.active = self.found = True
 
     def handle_endtag(self, tag):
@@ -79,7 +117,32 @@ class WirelessLogParser(HTMLParser):
             self.parts.append(data)
 
 
-def parse_wireless(body):
+def station_stats(block):
+    count = 0
+    columns = {}
+    rates = {}
+    rate_headers = {"tx_rate": "tx", "rx_rate": "rx", "rate": "unspecified"}
+    for line in block.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        if "MAC" in fields[:2]:
+            columns = {i: rate_headers[name.lower()] for i, name in enumerate(fields)
+                       if name.lower() in rate_headers}
+            continue
+        if not any(re.fullmatch(r"(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", field) for field in fields[:2]):
+            continue
+        count += 1
+        for idx, direction in columns.items():
+            if idx >= len(fields):
+                continue
+            match = re.fullmatch(r"(\d{1,5}(?:\.\d+)?)M", fields[idx])
+            if match:
+                rates.setdefault(direction, []).append(round(float(match[1]) * 1_000_000))
+    return count, {key: round(sum(values) / len(values)) for key, values in rates.items()}
+
+
+def parse_wireless_radios(body):
     parser = WirelessLogParser()
     parser.feed(body)
     if not parser.found:
@@ -99,11 +162,15 @@ def parse_wireless(body):
         channel = re.search(r"^Channel\s*:\s*(\d+)", block, re.MULTILINE)
         if not channel or "Stations List" not in block:
             continue
-        stations = re.findall(r"(?im)^\s*\S+\s+(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\s+", block)
-        result.append((int(channel.group(1)), len(stations)))
+        count, rates = station_stats(block.partition("Stations List")[2])
+        result.append((int(channel.group(1)), count, rates))
     if not result:
         raise RouterError("Wireless log contains no radio sections")
     return result
+
+
+def parse_wireless(body):
+    return [(channel, count) for channel, count, _ in parse_wireless_radios(body)]
 
 
 def metric(name, value, labels=None):
@@ -140,6 +207,8 @@ class RouterClient:
                     raise RouterError("Router redirected to a different origin")
                 return response.read(4 * 1024 * 1024 + 1).decode("utf-8", errors="replace")
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+                raise EndpointNotFound("Router endpoint not found") from exc
             raise RouterError("Router request failed") from exc
 
     def login(self):
@@ -152,21 +221,21 @@ class RouterClient:
     def get(self, path):
         if not any(cookie.name == "asus_token" and cookie.value for cookie in self.cookies):
             self.login()
-        try:
-            body = self.request(path)
-        except RouterError as exc:
-            if not isinstance(exc.__cause__, urllib.error.HTTPError) or exc.__cause__.code not in (401, 403):
-                raise
-            body = "login_authorization"
-        if "login_authorization" in body or "Main_Login.asp" in body and len(body) < 4000:
+        for attempt in range(2):
+            try:
+                body = self.request(path)
+            except RouterError as exc:
+                if not isinstance(exc.__cause__, urllib.error.HTTPError) or exc.__cause__.code not in (401, 403):
+                    raise
+            else:
+                if len(body) > 4 * 1024 * 1024:
+                    raise RouterError("Router response too large")
+                if "login_authorization" not in body and not ("Main_Login.asp" in body and len(body) < 4000):
+                    return body
             self.cookies.clear()
+            if attempt:
+                raise RouterError("Router rejected the session after login; check for another active admin session")
             self.login()
-            body = self.request(path)
-            if "login_authorization" in body:
-                raise RouterError("Router session expired after login")
-        if len(body) > 4 * 1024 * 1024:
-            raise RouterError("Router response too large")
-        return body
 
 
 class Exporter:
@@ -175,10 +244,24 @@ class Exporter:
         self.lock = threading.Lock()
         self.cpu_previous = {}
         self.login_retry_after = 0
+        self.hardware_xml = False
+        self.supported = {}
 
     def scrape(self):
         with self.lock:
             return self._scrape()
+
+    def _read_hardware(self):
+        if not self.hardware_xml:
+            try:
+                body = self.client.get("/cpu_ram_status.asp")
+            except EndpointNotFound:
+                pass
+            else:
+                return js_object(body, "cpuInfo"), js_object(body, "memInfo")
+        counters = parse_hardware_xml(self.client.get("/cpu_ram_status.xml"))
+        self.hardware_xml = True
+        return counters
 
     def _scrape(self):
         start = time.monotonic()
@@ -192,13 +275,14 @@ class Exporter:
                 self.client.login()
                 self.login_retry_after = 0
             except RouterError as exc:
+                self.client.cookies.clear()
                 if time.monotonic() >= self.login_retry_after:
                     self.login_retry_after = time.monotonic() + 60
                 LOG.warning("Router login failed: %s", exc)
-                names = ("status", "hardware", "ethernet", "clients", "wireless")
-                return "\n".join([*(metric("asus_router_collector_success", 0, {"collector": name}) for name in names), metric("asus_router_up", 0), metric("asus_router_scrape_duration_seconds", "%.6f" % (time.monotonic() - start))]) + "\n"
 
         def collect(name, fn):
+            if self.supported.get(name) is False:
+                return
             if not any(cookie.name == "asus_token" and cookie.value for cookie in self.client.cookies):
                 results[name] = 0
                 return
@@ -206,7 +290,13 @@ class Exporter:
                 values = fn()
                 lines.extend(values)
                 results[name] = 1
-            except (RouterError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                self.supported[name] = True
+            except (RouterError, ValueError, TypeError, KeyError) as exc:
+                optional = name == "traffic" or (name == "ethernet" and self.hardware_xml)
+                if optional and isinstance(exc, EndpointNotFound) and name not in self.supported:
+                    self.supported[name] = False
+                    LOG.info("Skipping unsupported %s collector (HTTP 404)", name)
+                    return
                 LOG.warning("Collector %s failed: %s", name, exc)
                 results[name] = 0
                 if not any(cookie.name == "asus_token" and cookie.value for cookie in self.client.cookies):
@@ -227,8 +317,7 @@ class Exporter:
             return out
 
         def hardware():
-            body = self.client.get("/cpu_ram_status.asp")
-            cpu, memory = js_object(body, "cpuInfo"), js_object(body, "memInfo")
+            cpu, memory = self._read_hardware()
             out = [metric("asus_router_memory_bytes", int(memory[k]) * 1024, {"state": k}) for k in ("total", "used", "free")]
             for core, values in cpu.items():
                 total, used = int(values["total"]), int(values["usage"])
@@ -240,6 +329,8 @@ class Exporter:
 
         def ethernet():
             data = js_object(self.client.get("/ajax_ethernet_ports.asp"), "get_wan_lan_status")
+            if not isinstance(data.get("portSpeed"), dict):
+                raise RouterError("Invalid Ethernet port map")
             out = []
             for port, state in data["portSpeed"].items():
                 if state not in ("X", "M", "G"):
@@ -253,26 +344,31 @@ class Exporter:
 
         def clients():
             body = self.client.get("/appGet.cgi?hook=" + urllib.parse.quote("get_clientlist()", safe=""))
-            obj = json.loads(body)["get_clientlist"]
-            if not isinstance(obj, dict):
-                raise RouterError("Invalid client list")
-            clients = [v for k, v in obj.items() if k != "maclist" and isinstance(v, dict)]
-            counts = {"online": 0, "offline": 0, "unknown": 0}
-            for client in clients:
-                state = {"1": "online", "0": "offline"}.get(str(client.get("isOnline", "")), "unknown")
-                counts[state] += 1
-            return [metric("asus_router_clients", count, {"state": state}) for state, count in counts.items()]
+            return [metric("asus_router_clients", count, {"state": state}) for state, count in parse_clients(body).items()]
 
         def wireless():
-            radios = parse_wireless(self.client.get("/Main_WStatus_Content.asp"))
+            radios = parse_wireless_radios(self.client.get("/Main_WStatus_Content.asp"))
             out = []
             # The stock log lists the radios in order, not with a stable band label.
-            for i, (channel, count) in enumerate(radios):
+            for i, (channel, count, rates) in enumerate(radios):
                 labels = {"radio": str(i)}
                 out.extend([metric("asus_router_wireless_channel", channel, labels), metric("asus_router_wireless_stations", count, labels)])
+                for direction, speed in rates.items():
+                    out.append(metric("asus_router_wireless_mean_link_speed_bits_per_second", speed, {**labels, "direction": direction}))
             return out
 
-        for name, fn in (("status", status), ("hardware", hardware), ("ethernet", ethernet), ("clients", clients), ("wireless", wireless)):
+        def traffic():
+            body = self.client.get("/update.cgi?output=netdev")
+            interfaces = re.findall(
+                r"""['"](WIRED|BRIDGE|WIRELESS[0-9])['"]\s*:\s*\{\s*rx\s*:\s*(0x[\da-fA-F]+|\d+)\s*,"""
+                r"""\s*tx\s*:\s*(0x[\da-fA-F]+|\d+)\s*\}""", body)
+            if not interfaces or len({row[0] for row in interfaces}) != len(interfaces):
+                raise RouterError("Missing or duplicate traffic counters")
+            return [metric("asus_router_network_bytes_total", int(value, 0), {"interface": interface, "direction": direction})
+                    for interface, rx, tx in interfaces for direction, value in (("rx", rx), ("tx", tx))]
+
+        for name, fn in (("status", status), ("hardware", hardware), ("ethernet", ethernet),
+                         ("clients", clients), ("wireless", wireless), ("traffic", traffic)):
             collect(name, fn)
         lines.extend(metric("asus_router_collector_success", value, {"collector": name}) for name, value in results.items())
         lines.append(metric("asus_router_up", int(all(results.values()))))

@@ -31,7 +31,32 @@ A leállításhoz:
 docker compose down
 ```
 
-A Prometheus célcíme az exporter gazdagépének címe és a `EXPORTER_HOST_PORT` értéke; a metrikák útvonala `/metrics`. A gyűjtési időköz és az időkorlát beállításakor vedd figyelembe, hogy egy gyűjtés öt egymás utáni routerkérést indít. A CPU-kihasználtsághoz két sikeres mérés kell, ezért csak a második gyűjtéstől jelenik meg.
+A Prometheus célcíme az exporter gazdagépének címe és az `EXPORTER_HOST_PORT` értéke. A metrikák útvonala `/metrics`. Egy gyűjtés a támogatott funkcióktól függően jellemzően öt vagy hat egymás utáni routerkérést indít. Az első gyűjtéskor a bejelentkezés és a firmware felismerése további kérésekkel járhat. A CPU-kihasználtsághoz két sikeres mérés kell.
+
+### ASUS RT-AC53 AP módban
+
+Az ASUSWRT `3.0.0.4.380_9883` verzióján az exporter automatikusan felismeri a régebbi XML-formátumú CPU- és memóriaadatokat, a klienslistát és a Wi-Fi-naplót. Az élő teszten a `status`, `hardware`, `clients`, `wireless` és `traffic` gyűjtő működött. A firmware nem adott portonkénti Ethernet-állapotot vagy sebességet, így ezen az AP-n a két Ethernet-panel üres marad.
+
+Az exporter az első HTTP 404 válasz után kihagyja a hiányzó forgalmi végpontot, XML-es hardveradatok esetén pedig a hiányzó Ethernet-végpontot is. A korábban sikeres gyűjtő későbbi hibáját továbbra is jelzi. Firmware-csere után indítsd újra az exportert, hogy újra felismerje az elérhető funkciókat.
+
+### Második AP ugyanazon a gépen
+
+Egy exporter egy AP-t figyel. A már futó példány mellett a másodikhoz készíts külön `.env.ap2` fájlt a mintából. Add meg a második AP címét és belépési adatait, majd válassz szabad portot, például `EXPORTER_HOST_PORT=9989`. A két példány saját munkamenetet és CPU-mérési előzményt használ.
+
+```bash
+docker compose -p asus-ap2 --env-file .env.ap2 up --build -d
+```
+
+A külön projektnévvel az első konténer változatlanul fut tovább. A Prometheusban ugyanahhoz a jobhoz add hozzá a második címet is. Ha a Prometheus közvetlenül az exporter gépén fut, és az első port 9988, a beállítás például így néz ki.
+
+```yaml
+scrape_configs:
+  - job_name: asus
+    static_configs:
+      - targets: ["127.0.0.1:9988", "127.0.0.1:9989"]
+```
+
+Csak a második példányt a `docker compose -p asus-ap2 --env-file .env.ap2 down` paranccsal állíthatod le.
 
 ## Grafana-dashboard
 
@@ -69,8 +94,8 @@ Ha a router webes felülete HTTP-t használ, a bejelentkezési adatokat az expor
 
 | Metrika | Jelentés |
 | --- | --- |
-| `asus_router_up` | Az összes gyűjtő sikerének összesített állapota. |
-| `asus_router_collector_success{collector}` | A `status`, `hardware`, `ethernet`, `clients` és `wireless` gyűjtő külön állapota. |
+| `asus_router_up` | 1, ha az összes támogatott gyűjtő sikeresen válaszolt, egyébként 0. |
+| `asus_router_collector_success{collector}` | Az elérhető gyűjtők állapota (`status`, `hardware`, `ethernet`, `clients`, `wireless`, `traffic`). |
 | `asus_router_scrape_duration_seconds` | Az aktuális routerlekérdezés időtartama. |
 | `asus_router_uptime_seconds` | A router üzemideje. |
 | `asus_router_radio_enabled{band}` | A router által jelentett rádióállapot. |
@@ -81,10 +106,16 @@ Ha a router webes felülete HTTP-t használ, a bejelentkezési adatokat az expor
 | `asus_router_clients{state}` | A router által jelentett online, offline vagy ismeretlen állapotú kliensek száma. |
 | `asus_router_wireless_channel{radio}` | A Wi-Fi-naplóban szereplő csatorna. |
 | `asus_router_wireless_stations{radio}` | A Wi-Fi-naplóban felsorolt állomások száma. |
+| `asus_router_wireless_mean_link_speed_bits_per_second{radio,direction}` | Az állomások átlagos Wi-Fi-kapcsolati sebessége rádiónként, bit/s-ban. |
+| `asus_router_network_bytes_total{interface,direction}` | Interfészenként fogadott (`rx`) és küldött (`tx`) bájtok számlálói. |
+
+A **Mean Wi-Fi link speed** panel a rádiós kapcsolat névleges sebességét mutatja. Az exporter a Wi-Fi-napló `TX_RATE` és `RX_RATE` oszlopainak `M` végű értékeit (például `6.5M`) irányonként átlagolja. Az RT-AC53 egyetlen `Rate` oszlopot ad meg, ezért a címke `direction="unspecified"`. Ha nincs értelmezhető minta, az adatsor kimarad.
+
+A **Traffic by interface** panel a bájtszámlálók változásából számítja a forgalmat bit/s-ban. Az RT-AC53 a `WIRELESS0`, `WIRELESS1`, `BRIDGE` és `WIRED` interfészeket jelentette. A hídon és a rádiókon ugyanaz a forgalom is megjelenhet, ezért az értékeket ne add össze. A teszt során a `WIRED` számlálók nullán maradtak, így ezekből nem állapítható meg a vezetékes kapcsolat állapota.
 
 A `radio` a firmware naplójában szereplő rádiók sorrendjét jelenti; más firmware-en eltérhet a sorrend. A klienslista és a Wi-Fi-napló külön adatforrás: AP módban a klienslista vezetékesnek mutathat Wi-Fi-eszközöket is. A hiányzó adatot az exporter nem helyettesíti nullával. Részleges hiba esetén a sikeres gyűjtők adatai továbbra is rendelkezésre állnak, és a gyűjtők állapota külön vizsgálható.
 
-Hibás bejelentkezés után az újrapróbálkozás átmenetileg szünetel, így az öt gyűjtő nem okoz öt egymás utáni bejelentkezési kísérletet. CAPTCHA vagy adminisztrátori munkamenet-korlátozás esetén felhasználói beavatkozás szükséges lehet.
+Sikertelen bejelentkezés vagy ismételt visszairányítás után az exporter 60 másodpercig szünetelteti a bejelentkezési kísérleteket. Az RT-AC53 egyszerre egy gépről engedett adminisztrátori hozzáférést. Ha a webes felület máshol nyitva van, használd a kijelentkezés gombot, vagy várd meg a munkamenet lejártát.
 
 ## Fejlesztői ellenőrzés
 
@@ -92,4 +123,4 @@ Hibás bejelentkezés után az újrapróbálkozás átmenetileg szünetel, így 
 python3 -m unittest -v
 ```
 
-A tesztek szimulált routerválaszokat használnak. A teljes exportert a helyi konfigurációval, a tényleges routeren is ellenőriztük: mind az öt gyűjtő sikeresen válaszolt. Más ASUSWRT-verziók adatformátuma és bejelentkezési folyamata eltérhet.
+A tesztek szimulált routerválaszokat használnak. Más ASUSWRT-verziók adatformátuma és bejelentkezési folyamata eltérhet. Egy új AP ellenőrzéséhez nézd meg a `/metrics` válaszában az `asus_router_collector_success` értékeket. A sikeres gyűjtést az `asus_router_up 1` jelzi. Az opcionális kapcsolati sebesség hiánya ezt nem befolyásolja.
